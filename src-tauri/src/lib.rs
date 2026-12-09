@@ -26,6 +26,8 @@ pub struct LauncherConfig {
     pub steam_user: String,
     #[serde(default)]
     pub steam_pass: String,
+    #[serde(default)]
+    pub extra_paths: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -155,9 +157,44 @@ fn save_config(steam_id: String, steam_api_key: String, steam_user: String, stea
         steam_api_key: steam_api_key.trim().to_string(),
         steam_user: if steam_user.trim().is_empty() { existing.steam_user } else { steam_user.trim().to_string() },
         steam_pass: if steam_pass.is_empty() { existing.steam_pass } else { steam_pass },
+        extra_paths: existing.extra_paths,
     };
     let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     fs::write(config_path(), json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pick_folder() -> Option<String> {
+    if let Ok(out) = Command::new("zenity").args(["--file-selection", "--directory", "--title=Select Games Folder"]).output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() { return Some(s); }
+        }
+    }
+    Command::new("kdialog").arg("--getexistingdirectory").output().ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[tauri::command]
+fn add_library_path(path: String) -> Result<Vec<String>, String> {
+    let clean = path.trim().to_string();
+    if clean.is_empty() || !Path::new(&clean).is_dir() { return Err("Folder not found".into()); }
+    let mut cfg = get_config();
+    if !cfg.extra_paths.contains(&clean) {
+        cfg.extra_paths.push(clean);
+        fs::write(config_path(), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    }
+    Ok(cfg.extra_paths)
+}
+
+#[tauri::command]
+fn remove_library_path(path: String) -> Result<Vec<String>, String> {
+    let mut cfg = get_config();
+    cfg.extra_paths.retain(|p| p != &path);
+    fs::write(config_path(), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    Ok(cfg.extra_paths)
 }
 
 fn bin_exists(name: &str) -> bool {
@@ -289,30 +326,71 @@ fn find_best_exe(dir: &Path, depth: usize) -> Option<PathBuf> {
     fallback
 }
 
-fn discover_game_dirs() -> Vec<(String, PathBuf)> {
-    let mut found = Vec::new();
-    let mut roots = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        roots.extend([home.join("Games"), home.join("Games/Heroic"), home.join("Games/Epic")]);
-    }
-    for base in ["/mnt", "/media", "/run/media"] {
-        if let Ok(entries) = fs::read_dir(base) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if !p.is_dir() { continue; }
-                roots.extend([p.clone(), p.join("Games"), p.join("Epic Games"), p.join("Program Files/Epic Games")]);
-                if let Ok(sub) = fs::read_dir(&p) {
-                    for s in sub.flatten() {
-                        let sp = s.path();
-                        if sp.is_dir() {
-                            roots.extend([sp.clone(), sp.join("Games"), sp.join("Epic Games"), sp.join("Program Files/Epic Games")]);
-                        }
-                    }
+fn all_steam_libraries(steam_base: &Path) -> Vec<PathBuf> {
+    let mut libs = vec![steam_base.to_path_buf()];
+    let vdf_path = steam_base.join("steamapps/libraryfolders.vdf");
+    if let Ok(raw) = fs::read_to_string(&vdf_path) {
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.starts_with(r#""path""#) {
+                if let Some(p_str) = t.split('"').nth(3) {
+                    let pb = PathBuf::from(p_str.replace("\\", "/"));
+                    if pb.is_dir() && !libs.contains(&pb) { libs.push(pb); }
                 }
             }
         }
     }
+    libs
+}
+
+fn discover_game_dirs() -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
+    let mut roots = Vec::new();
+    let cfg = get_config();
+
+    for custom in &cfg.extra_paths {
+        let pb = PathBuf::from(custom);
+        if pb.is_dir() { roots.push(pb); }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        roots.extend([home.join("Games"), home.join("Games/Heroic"), home.join("Games/Epic")]);
+        for lib in all_steam_libraries(&home.join(".local/share/Steam")) {
+            roots.push(lib.join("steamapps/common"));
+        }
+    }
+
+    // Read all real mounted drives anywhere on the Linux filesystem from /proc/mounts
+    if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+        for line in mounts.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 3 { continue; }
+            let mnt = parts[1].replace("\040", " ");
+            let fstype = parts[2];
+            if ["proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "overlay", "squashfs", "debugfs", "tracefs", "securityfs", "pstore", "efivarfs", "bpf", "autofs", "mqueue", "hugetlbfs", "fusectl", "configfs", "ramfs"].contains(&fstype) {
+                continue;
+            }
+            if mnt == "/" || mnt.starts_with("/boot") || mnt.starts_with("/sys") || mnt.starts_with("/proc") || mnt.starts_with("/dev") || mnt.starts_with("/var") || mnt.starts_with("/etc") || mnt.starts_with("/usr") {
+                continue;
+            }
+            let p = PathBuf::from(&mnt);
+            if p.is_dir() {
+                roots.extend([
+                    p.clone(),
+                    p.join("Games"),
+                    p.join("Epic Games"),
+                    p.join("Program Files/Epic Games"),
+                    p.join("SteamLibrary/steamapps/common"),
+                    p.join("Steam/steamapps/common"),
+                    p.join("steamapps/common"),
+                ]);
+            }
+        }
+    }
+
+    let mut visited_roots = HashSet::new();
     for root in roots {
+        if !visited_roots.insert(root.clone()) { continue; }
         let Ok(entries) = fs::read_dir(&root) else { continue };
         for entry in entries.flatten() {
             let dir = entry.path();
@@ -363,7 +441,9 @@ fn scan_steam() -> Vec<Game> {
     let steam_base = home.join(".local/share/Steam");
     let steamapps = steam_base.join("steamapps");
     let mut installed_ids = HashSet::new();
-    if let Ok(entries) = fs::read_dir(&steamapps) {
+    for lib_root in all_steam_libraries(&steam_base) {
+        let lib_steamapps = lib_root.join("steamapps");
+        if let Ok(entries) = fs::read_dir(&lib_steamapps) {
         for entry in entries.flatten() {
             let path = entry.path();
             let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -391,12 +471,17 @@ fn scan_steam() -> Vec<Game> {
             }
         }
     }
+    }
     let cfg = get_config();
-    let common_dir = steamapps.join("common");
+    let mut common_dirs: Vec<PathBuf> = all_steam_libraries(&steam_base).into_iter().map(|l| l.join("steamapps/common")).collect();
+    for ep in &cfg.extra_paths { common_dirs.push(PathBuf::from(ep)); }
     for (appid, title) in fetch_owned_steam_api(&cfg) {
         if installed_ids.contains(&appid) || title.contains("Proton") || title.contains("Steam Linux Runtime") { continue; }
-        let clean_folder = common_dir.join(title.replace([':', '/', '\\'], ""));
-        let dd_exe = if clean_folder.is_dir() { find_best_exe(&clean_folder, 0) } else { None };
+        let clean_name = title.replace([':', '/', '\\'], "");
+        let dd_exe = common_dirs.iter().find_map(|cd| {
+            let cf = cd.join(&clean_name);
+            if cf.is_dir() { find_best_exe(&cf, 0) } else { None }
+        });
         let is_inst = dd_exe.is_some();
         let target = dd_exe.map(|e| format!("DIRECT::{}", e.to_string_lossy())).unwrap_or_else(|| appid.clone());
         games.push(Game {
@@ -944,7 +1029,7 @@ pub fn run() {
         .manage(DownloadState { child: Mutex::new(None), paused: Mutex::new(false), current_title: Mutex::new(None) })
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
-            get_config, save_config, set_custom_art, clear_custom_art, check_backends, install_backends, check_epic_auth, epic_login,
+            get_config, save_config, pick_folder, add_library_path, remove_library_path, set_custom_art, clear_custom_art, check_backends, install_backends, check_epic_auth, epic_login,
             check_steam_dd_auth, steam_qr_login, get_library, pick_file, add_custom_game, remove_custom_game,
             get_playtimes, launch_game, install_game, pause_install, resume_install, cancel_install,
             uninstall_game, get_game_details, get_game_achievements, open_game_folder, toggle_fullscreen

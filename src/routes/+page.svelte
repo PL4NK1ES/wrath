@@ -52,6 +52,9 @@
   let backendStatus = $state({ depotdownloader: true, legendary: true, umu: true, gamemode: false, mangohud: false });
   let installingBackends = $state(false);
   let backendMsg = $state("");
+  let extraPaths: string[] = $state([]);
+  async function addExtraFolder() { const f: string | null = await invoke("pick_folder"); if (f) { extraPaths = await invoke("add_library_path", { path: f }); await loadGames(); } }
+  async function removeExtraFolder(path: string) { extraPaths = await invoke("remove_library_path", { path }); await loadGames(); }
 
   let showAddGame = $state(false);
   let customTitle = $state("");
@@ -252,8 +255,8 @@
   }
 
   async function openSetup() {
-    const cfg: { steam_id: string; steam_api_key: string } = await invoke("get_config");
-    steamIdInput = cfg.steam_id || ""; steamKeyInput = cfg.steam_api_key || "";
+    const cfg: { steam_id: string; steam_api_key: string; extra_paths?: string[] } = await invoke("get_config");
+    steamIdInput = cfg.steam_id || ""; steamKeyInput = cfg.steam_api_key || ""; extraPaths = cfg.extra_paths || [];
     steamNativeReady = await invoke("check_steam_dd_auth");
     epicConnected = await invoke("check_epic_auth");
     backendStatus = await invoke("check_backends");
@@ -721,6 +724,19 @@
               <div class="readout-row"><div class="readout-box"><span>HEX</span><input type="text" value={accentColor.toUpperCase()} oninput={onHexInput} maxlength="7" /></div><div class="readout-box"><span>RGB</span><input type="text" value={rgbString} readonly /></div></div>
             </div>
           {:else}
+            <div class="theme-box">
+              <div class="label-row">
+                <span>Extra Game / Drive Folders</span>
+                <button type="button" class="link-btn" onclick={addExtraFolder}>📁 Add Folder</button>
+              </div>
+              {#if extraPaths.length === 0}
+                <div class="sub" style="font-size:0.74rem;">All mounted drives in /proc/mounts are scanned automatically. Add custom paths here if needed.</div>
+              {:else}
+                {#each extraPaths as ep}
+                  <div class="sys-row"><span style="font-family:monospace; font-size:0.74rem;">{ep}</span><button type="button" class="link-btn" onclick={() => removeExtraFolder(ep)}>✕</button></div>
+                {/each}
+              {/if}
+            </div>
             <div class="theme-box">
               <div class="sys-row"><span>DepotDownloader (Steam Installs)</span><strong class:ok={backendStatus.depotdownloader}>{backendStatus.depotdownloader ? "✓ Installed" : "Missing"}</strong></div>
               <div class="sys-row"><span>Legendary (Epic Games)</span><strong class:ok={backendStatus.legendary}>{backendStatus.legendary ? "✓ Installed" : "Missing"}</strong></div>
