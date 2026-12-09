@@ -1,6 +1,3 @@
-<img width="1920" height="1080" alt="Screenshot_20261209_191042" src="https://github.com/user-attachments/assets/684a0843-5c31-4cee-9497-4f2f040277d0" />
-<img width="1920" height="1080" alt="Screenshot_20261209_191029" src="https://github.com/user-attachments/assets/2e09e852-a6c0-43b3-809c-28d9bc232c94" />
-<img width="1920" height="1080" alt="Screenshot_20261209_191008" src="https://github.com/user-attachments/assets/11f1c8b1-09ee-4e32-b0f1-3855e18d7876" />
 # W// WRATH — Unified Linux Game Launcher
 
 **Wrath** is a fast, lightweight, open-source Linux game launcher built with **Tauri v2**, **Rust**, and **Svelte 5**. It unifies your **Steam**, **Epic Games**, and **local PC / DRM-free `.exe`** libraries onto an interactive 60 FPS starry constellation canvas.
@@ -13,6 +10,9 @@
 - **Game Detail Showcase Drawer:** Hero banners, game logos, descriptions, genres, playtime tracking, ProtonDB quick links, **GameMode** & **MangoHud** toggles, custom launch arguments, and **animated custom covers/heroes** (`.gif`, `.webp`, `.mp4`, `.webm`, `.png`, `.jpg`).
 - **Steam Achievement Tracker with Rarity Tabs:** Live achievement progress bar, interactive icon spotlight, and difficulty filtering (**All**, **Easy**, **Medium**, **Hard**) powered by global unlock percentages.
 - **2D HSV Color Studio & First-Run Wizard:** Customize Wrath's accent theme with automatic luminance text contrast, plus a 1-click CLI backend auto-installer for new users.
+<img width="1920" height="1080" alt="Screenshot_20261209_191042" src="https://github.com/user-attachments/assets/684a0843-5c31-4cee-9497-4f2f040277d0" />
+<img width="1920" height="1080" alt="Screenshot_20261209_191029" src="https://github.com/user-attachments/assets/2e09e852-a6c0-43b3-809c-28d9bc232c94" />
+<img width="1920" height="1080" alt="Screenshot_20261209_191008" src="https://github.com/user-attachments/assets/11f1c8b1-09ee-4e32-b0f1-3855e18d7876" />
 
 ## Keyboard Shortcuts
 
