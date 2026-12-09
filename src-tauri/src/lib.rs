@@ -257,7 +257,7 @@ async fn epic_login(code: String) -> Result<String, String> {
     let clean = code.trim().trim_matches('"').to_string();
     if clean.is_empty() { return Err("Paste the authorizationCode from Epic first".into()); }
     tauri::async_runtime::spawn_blocking(move || {
-        let out = Command::new("legendary").args(["auth", "--code", &clean]).output().map_err(|e| e.to_string())?;
+        let path_env = format!("{}/.local/bin:{}", dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp")).display(), std::env::var("PATH").unwrap_or_default()); let out = Command::new("legendary").env("PATH", &path_env).args(["auth", "--code", &clean]).output().map_err(|e| e.to_string())?;
         if out.status.success() || check_epic_auth() {
             Ok("Epic Games connected & saved!".into())
         } else {
@@ -731,20 +731,22 @@ fn read_net_rx_bytes() -> u64 {
 fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, platform: String, target: String, title: String) -> Result<String, String> {
     if state.child.lock().unwrap().is_some() { return Err("A download is already active".into()); }
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    let path_env = format!("{}/.local/bin:{}", home.display(), std::env::var("PATH").unwrap_or_default());
     let mut child = if platform == "Steam" {
         let install_dir = home.join(".local/share/Steam/steamapps/common").join(title.replace([':', '/', '\\'], ""));
         let _ = fs::create_dir_all(&install_dir);
         let cfg = get_config();
         let mut args = vec!["-app".into(), target.clone(), "-os".into(), "windows".into(), "-max-downloads".into(), "8".into(), "-dir".into(), install_dir.to_string_lossy().into()];
         if !cfg.steam_user.is_empty() { args.extend(["-username".into(), cfg.steam_user, "-remember-password".into()]); }
-        Command::new("depotdownloader").args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?
+        Command::new("depotdownloader").args(&args).env("PATH", &path_env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("DepotDownloader error: {}", e))?
     } else {
         let base_path = home.join("Games");
         let _ = fs::create_dir_all(&base_path);
         let (cfg_path, app_name) = target.split_once("::").unwrap_or(("", &target));
         let mut cmd = Command::new("legendary");
+        cmd.env("PATH", &path_env).stdin(Stdio::null());
         if !cfg_path.is_empty() { cmd.env("LEGENDARY_CONFIG_PATH", cfg_path); }
-        cmd.args(["install", app_name, "--base-path", &base_path.to_string_lossy(), "-y"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?
+        cmd.args(["install", app_name, "--base-path", &base_path.to_string_lossy(), "--yes"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Legendary error: {}", e))?
     };
 
     *state.paused.lock().unwrap() = false;
