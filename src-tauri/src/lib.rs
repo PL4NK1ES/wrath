@@ -905,8 +905,41 @@ fn open_game_folder(path: String) -> Result<(), String> {
     Ok(())
 }
 
+fn ensure_desktop_integration() {
+    let Some(home) = dirs::home_dir() else { return };
+    let exe_target = std::env::var("APPIMAGE").ok().filter(|s| !s.is_empty())
+        .or_else(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned()));
+    let Some(exec_path) = exe_target else { return };
+    if exec_path.contains("/target/debug/") { return; }
+
+    let icon_dir = home.join(".local/share/icons");
+    let _ = fs::create_dir_all(&icon_dir);
+    let icon_path = icon_dir.join("wrath.png");
+    let _ = fs::write(&icon_path, include_bytes!("../icons/icon.png"));
+
+    let desktop_entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Wrath\nComment=Unified Linux Game Launcher\nExec=\"{}\"\nIcon={}\nTerminal=false\nCategories=Game;\n",
+        exec_path,
+        icon_path.display()
+    );
+
+    let apps_dir = home.join(".local/share/applications");
+    let _ = fs::create_dir_all(&apps_dir);
+    let app_file = apps_dir.join("Wrath.desktop");
+    let _ = fs::write(&app_file, &desktop_entry);
+
+    let desk_dir = home.join("Desktop");
+    if desk_dir.is_dir() {
+        let desk_file = desk_dir.join("Wrath.desktop");
+        let _ = fs::write(&desk_file, &desktop_entry);
+        let _ = Command::new("chmod").args(["+x", &desk_file.to_string_lossy()]).status();
+    }
+    let _ = Command::new("chmod").args(["+x", &app_file.to_string_lossy()]).status();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    ensure_desktop_integration();
     tauri::Builder::default()
         .manage(DownloadState { child: Mutex::new(None), paused: Mutex::new(false), current_title: Mutex::new(None) })
         .plugin(tauri_plugin_opener::init())
