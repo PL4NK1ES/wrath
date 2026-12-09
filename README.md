@@ -33,7 +33,7 @@
 - **Bun** (or Node.js)
 - **Tauri v2 Linux dependencies:** `webkit2gtk-4.1`, `gtk3`, `librsvg`, `libayatana-appindicator`
 - **Game Backends (auto-installable inside Wrath's `SETTINGS -> Backends` tab):**
-  - `umu-run` or `wine` (for running Windows games via Proton)
+  - **`umu-run` (`umu-launcher`)** — **Required** for launching Windows games via Proton. *(Note: Plain `wine` is unsupported and will throw prefix/runtime errors.)*
   - `depotdownloader` (for native Steam downloads)
   - `legendary` (for Epic Games library & downloads)
 

@@ -561,7 +561,7 @@
 
           {#if selectedGame.platform !== "Steam" || selectedGame.launch_target.startsWith("DIRECT::")}
             <label class="runner-box"><span>Compatibility Runner</span>
-              <select value={selectedRunner} onchange={(e) => changeRunner(e.currentTarget.value)}><option value="auto">Auto (Proton / umu-run)</option><option value="umu-run">umu-run (Proton)</option><option value="wine">System Wine</option></select>
+              <select value={selectedRunner} onchange={(e) => changeRunner(e.currentTarget.value)}><option value="auto">umu-run (Proton — Recommended)</option><option value="umu-run">umu-run (Proton)</option><option value="wine" disabled>System Wine (Unsupported — throws prefix errors)</option></select>
             </label>
           {/if}
 

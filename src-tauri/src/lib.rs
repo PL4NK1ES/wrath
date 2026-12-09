@@ -651,7 +651,7 @@ fn spawn_windows_exe(exe_path: &str, runner: &str, use_gm: bool, use_mh: bool, e
     cmd.arg(exe_path).args(extra).current_dir(work_dir).env("PATH", &path_env).env("WINEPREFIX", &prefix_dir);
     if use_mh { cmd.env("MANGOHUD", "1"); }
     if runner == "umu-run" {
-        cmd.env("GAMEID", "0");
+        cmd.env("GAMEID", "umu-default");
         for base in [home.join(".local/share/Steam/compatibilitytools.d"), home.join(".local/share/Steam/steamapps/common")] {
             if let Ok(entries) = fs::read_dir(&base) {
                 for e in entries.flatten() {
@@ -683,11 +683,27 @@ fn launch_game(app: tauri::AppHandle, game_id: Option<String>, platform: String,
         "Epic" => {
             if let Some(exe) = target.strip_prefix("DIRECT::") { tracked_child = Some(spawn_windows_exe(exe, runner, use_gm, use_mh, &extra)?); }
             else {
+                let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+                let prefix_dir = home.join(".local/share/wrath-wineprefix");
+                let _ = fs::create_dir_all(&prefix_dir);
+                let path_env = format!("{}/.local/bin:{}", home.display(), std::env::var("PATH").unwrap_or_default());
                 let (cfg_path, app_name) = target.split_once("::").unwrap_or(("", &target));
                 let mut cmd = if use_gm && bin_exists("gamemoderun") { let mut c = Command::new("gamemoderun"); c.arg("legendary"); c } else { Command::new("legendary") };
+                cmd.env("PATH", &path_env).env("WINEPREFIX", &prefix_dir).env("GAMEID", "umu-default");
+                for base in [home.join(".local/share/Steam/compatibilitytools.d"), home.join(".local/share/Steam/steamapps/common")] {
+                    if let Ok(entries) = fs::read_dir(&base) {
+                        for e in entries.flatten() {
+                            if e.file_name().to_string_lossy().contains("Proton") && e.path().join("proton").exists() {
+                                cmd.env("PROTONPATH", e.path()); break;
+                            }
+                        }
+                    }
+                }
                 if use_mh { cmd.env("MANGOHUD", "1"); }
-                if !cfg_path.is_empty() { cmd.env("LEGENDARY_CONFIG_PATH", cfg_path); }
-                tracked_child = Some(cmd.args(["launch", app_name, "--wrapper", runner]).args(&extra).spawn().map_err(|e| e.to_string())?);
+                if !cfg_path.is_empty() && Path::new(cfg_path).join("user.json").exists() {
+                    cmd.env("LEGENDARY_CONFIG_PATH", cfg_path);
+                }
+                tracked_child = Some(cmd.args(["launch", app_name, "--no-wine", "--wrapper", runner]).args(&extra).spawn().map_err(|e| e.to_string())?);
             }
         }
         "Local" => {
@@ -748,7 +764,7 @@ fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, p
         if !cfg_path.is_empty() && Path::new(cfg_path).join("user.json").exists() {
             cmd.env("LEGENDARY_CONFIG_PATH", cfg_path);
         }
-        cmd.args(["install", app_name, "--base-path", &base_path.to_string_lossy(), "--yes"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Legendary error: {}", e))?
+        cmd.args(["install", app_name, "--base-path", &base_path.to_string_lossy(), "-y"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Legendary error: {}", e))?
     };
 
     *state.paused.lock().unwrap() = false;
