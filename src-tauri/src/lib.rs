@@ -745,7 +745,9 @@ fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, p
         let (cfg_path, app_name) = target.split_once("::").unwrap_or(("", &target));
         let mut cmd = Command::new("legendary");
         cmd.env("PATH", &path_env).stdin(Stdio::null());
-        if !cfg_path.is_empty() { cmd.env("LEGENDARY_CONFIG_PATH", cfg_path); }
+        if !cfg_path.is_empty() && Path::new(cfg_path).join("user.json").exists() {
+            cmd.env("LEGENDARY_CONFIG_PATH", cfg_path);
+        }
         cmd.args(["install", app_name, "--base-path", &base_path.to_string_lossy(), "--yes"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Legendary error: {}", e))?
     };
 
@@ -757,6 +759,9 @@ fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, p
         let title_c = title.clone();
         std::thread::spawn(move || {
             for line in pipe.lines().flatten() {
+                if line.contains("ERROR:") || line.contains("Error:") || line.contains("Not logged in") {
+                    let _ = app_c.emit("download-error", line.clone());
+                }
                 if let Some(idx) = line.find('%') {
                     let tok = line[..idx].trim().split([':', ' ', '(']).last().unwrap_or("");
                     if let Ok(v) = tok.parse::<f64>() {

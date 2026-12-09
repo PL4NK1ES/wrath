@@ -395,6 +395,7 @@
       if (e.payload.percent > 0) dlPercent = e.payload.percent;
       if (!dlPaused && (dlSpeed === "Starting..." || e.payload.speed.includes("/s"))) dlSpeed = e.payload.speed;
     });
+    const uErr = listen<string>("download-error", (e) => { status = e.payload; setTimeout(() => (status = ""), 6000); });
     const u2 = listen<string>("download-speed", (e) => { if (!dlPaused) { dlSpeed = e.payload; recordSpeedSample(e.payload); } });
     const u3 = listen<boolean>("download-finished", (e) => {
       const t = downloadingGame; const obj = downloadingObj; downloadingGame = null; downloadingObj = null;
@@ -404,7 +405,7 @@
       }
     });
     const uPt = listen("playtime-updated", async () => { playtimes = await invoke("get_playtimes"); });
-    return () => { uQr.then((f) => f()); u1.then((f) => f()); u2.then((f) => f()); u3.then((f) => f()); uPt.then((f) => f()); };
+    return () => { uQr.then((f) => f()); u1.then((f) => f()); u2.then((f) => f()); u3.then((f) => f()); uErr.then((f) => f()); uPt.then((f) => f()); };
   });
 </script>
 
