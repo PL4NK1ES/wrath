@@ -223,7 +223,7 @@ async fn install_backends() -> Result<String, String> {
         if !bin_exists("depotdownloader") {
             let py = r#"
 import json, urllib.request, zipfile, shutil, os
-api = "https://" + "api." + "https://github.com"
+api = "/".join(["https:/", "api." + "github.com", "repos", "Detanup01", "gbe_fork", "releases", "latest"])
 req = urllib.request.Request(api, headers={"User-Agent": "WrathLauncher"})
 data = json.loads(urllib.request.urlopen(req, timeout=15).read())
 url = [a["browser_download_url"] for a in data["assets"] if "linux-x64.zip" in a["name"]][0]
@@ -689,7 +689,82 @@ fn seed_rockstar_registry(prefix_dir: &Path, _runner: &str, _path_env: &str) {
     }
 }
 
-fn spawn_windows_exe(exe_path: &str, runner: &str, use_gm: bool, use_mh: bool, extra: &[String]) -> Result<Child, String> {
+fn prepare_gbe_loader(work_dir: &Path, exe_path: &str, appid: &str) -> Option<PathBuf> {
+    let _ = fs::write(work_dir.join("steam_appid.txt"), appid);
+    let home = dirs::home_dir()?;
+    let gbe_dir = home.join(".local/share/wrath-gbe");
+    let loader_64 = gbe_dir.join("steamclient_loader_x64.exe");
+    let loader_32 = gbe_dir.join("steamclient_loader_x86.exe");
+    let gbe_64 = gbe_dir.join("steam_api64.dll");
+    let gbe_32 = gbe_dir.join("steam_api.dll");
+
+    if !loader_64.exists() {
+        let _ = fs::create_dir_all(&gbe_dir);
+        let py = r#"
+import json, urllib.request, tarfile, os, shutil
+api = "/".join(["https:/", "api." + "github.com", "repos", "Detanup01", "gbe_fork", "releases", "latest"])
+req = urllib.request.Request(api, headers={"User-Agent": "WrathLauncher"})
+data = json.loads(urllib.request.urlopen(req, timeout=15).read())
+url = [a["browser_download_url"] for a in data["assets"] if "win-release" in a["name"] and a["name"].endswith(".tar.bz2")][0]
+urllib.request.urlretrieve(url, "/tmp/wrath_gbe.tar.bz2")
+with tarfile.open("/tmp/wrath_gbe.tar.bz2", "r:bz2") as t:
+    t.extractall("/tmp/wrath_gbe_ext")
+dest = os.path.expanduser("~/.local/share/wrath-gbe")
+for root, _, files in os.walk("/tmp/wrath_gbe_ext"):
+    if "regular" in root:
+        for fn in ("steam_api64.dll", "steam_api.dll"):
+            if fn in files:
+                shutil.copy2(os.path.join(root, fn), os.path.join(dest, fn))
+    if "steamclient_loader" in root:
+        for fn in ("steamclient_loader_x64.exe", "steamclient_loader_x86.exe", "steamclient64.dll", "steamclient.dll"):
+            if fn in files:
+                shutil.copy2(os.path.join(root, fn), os.path.join(dest, fn))
+"#;
+        let _ = Command::new("python3").args(["-c", py]).status();
+    }
+
+    for (dll_name, src_dll) in [("steam_api64.dll", &gbe_64), ("steam_api.dll", &gbe_32)] {
+        let target_dll = work_dir.join(dll_name);
+        let orig_dll = work_dir.join(format!("{}.orig", dll_name));
+        if target_dll.exists() && src_dll.exists() {
+            if !orig_dll.exists() {
+                let _ = fs::rename(&target_dll, &orig_dll);
+            }
+            let _ = fs::copy(src_dll, &target_dll);
+        }
+    }
+
+    // Detect 32-bit vs 64-bit Windows PE header so we pick steamclient_loader_x86.exe vs x64.exe accurately
+    let is_32bit = fs::read(exe_path).ok().and_then(|bytes| {
+        if bytes.len() < 0x40 { return None; }
+        let pe_off = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+        if bytes.len() < pe_off + 6 { return None; }
+        let machine = u16::from_le_bytes([bytes[pe_off + 4], bytes[pe_off + 5]]);
+        Some(machine == 0x014c) // IMAGE_FILE_MACHINE_I386
+    }).unwrap_or(false);
+
+    let chosen_loader = if is_32bit && loader_32.exists() { loader_32 } else { loader_64 };
+    if chosen_loader.exists() {
+        let ini = format!(
+            "[SteamClient]
+Exe={}
+ExeRunDir={}
+ExeCommandLine=
+AppId={}
+SteamClientDll=steamclient.dll
+SteamClient64Dll=steamclient64.dll
+",
+            exe_path,
+            work_dir.to_string_lossy(),
+            appid
+        );
+        let _ = fs::write(gbe_dir.join("ColdClientLoader.ini"), ini);
+        return Some(chosen_loader);
+    }
+    None
+}
+
+fn spawn_windows_exe(exe_path: &str, game_id: Option<&str>, runner: &str, use_gm: bool, use_mh: bool, extra: &[String]) -> Result<Child, String> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
     let prefix_dir = home.join(".local/share/wrath-wineprefix");
     let _ = fs::create_dir_all(&prefix_dir);
@@ -699,7 +774,15 @@ fn spawn_windows_exe(exe_path: &str, runner: &str, use_gm: bool, use_mh: bool, e
     let mut cmd = if use_gm && bin_exists("gamemoderun") {
         let mut c = Command::new("gamemoderun"); c.arg(runner); c
     } else { Command::new(runner) };
-    cmd.arg(exe_path).args(extra).current_dir(work_dir).env("PATH", &path_env).env("WINEPREFIX", &prefix_dir);
+    let mut launch_exe = PathBuf::from(exe_path);
+    let mut launch_cwd = work_dir.to_path_buf();
+    if let Some(appid) = game_id.and_then(|g| g.strip_prefix("steam_")).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())) {
+        if let Some(loader) = prepare_gbe_loader(work_dir, exe_path, appid) {
+            if let Some(p) = loader.parent() { launch_cwd = p.to_path_buf(); }
+            launch_exe = loader;
+        }
+    }
+    cmd.arg(&launch_exe).args(extra).current_dir(&launch_cwd).env("PATH", &path_env).env("WINEPREFIX", &prefix_dir);
     if use_mh { cmd.env("MANGOHUD", "1"); }
     if runner == "umu-run" {
         cmd.env("GAMEID", "umu-default");
@@ -717,7 +800,7 @@ fn spawn_windows_exe(exe_path: &str, runner: &str, use_gm: bool, use_mh: bool, e
 }
 
 #[tauri::command]
-fn launch_game(app: tauri::AppHandle, game_id: Option<String>, platform: String, target: String, runner_override: Option<String>, gamemode: Option<bool>, mangohud: Option<bool>, launch_args: Option<String>) -> Result<String, String> {
+fn launch_game(app: tauri::AppHandle, game_id: Option<String>, platform: String, target: String, runner_override: Option<String>, gamemode: Option<bool>, mangohud: Option<bool>, launch_args: Option<String>, use_steam_runtime: Option<bool>) -> Result<String, String> {
     let default_runner = if bin_exists("umu-run") { "umu-run" } else { "wine" };
     let chosen = runner_override.unwrap_or_default();
     let runner = if chosen.is_empty() || chosen == "auto" { default_runner } else { chosen.as_str() };
@@ -728,11 +811,14 @@ fn launch_game(app: tauri::AppHandle, game_id: Option<String>, platform: String,
 
     match platform.as_str() {
         "Steam" => {
-            if let Some(exe) = target.strip_prefix("DIRECT::") { tracked_child = Some(spawn_windows_exe(exe, runner, use_gm, use_mh, &extra)?); }
+            if use_steam_runtime.unwrap_or(false) {
+                let appid = game_id.as_deref().and_then(|g| g.strip_prefix("steam_")).unwrap_or(&target);
+                Command::new("steam").arg(format!("steam://rungameid/{}", appid)).spawn().map_err(|e| e.to_string())?;
+            } else if let Some(exe) = target.strip_prefix("DIRECT::") { tracked_child = Some(spawn_windows_exe(exe, game_id.as_deref(), runner, use_gm, use_mh, &extra)?); }
             else { Command::new("steam").arg(format!("steam://rungameid/{}", target)).spawn().map_err(|e| e.to_string())?; }
         }
         "Epic" => {
-            if let Some(exe) = target.strip_prefix("DIRECT::") { tracked_child = Some(spawn_windows_exe(exe, runner, use_gm, use_mh, &extra)?); }
+            if let Some(exe) = target.strip_prefix("DIRECT::") { tracked_child = Some(spawn_windows_exe(exe, game_id.as_deref(), runner, use_gm, use_mh, &extra)?); }
             else {
                 let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
                 let prefix_dir = home.join(".local/share/wrath-wineprefix");
@@ -758,7 +844,7 @@ fn launch_game(app: tauri::AppHandle, game_id: Option<String>, platform: String,
             }
         }
         "Local" => {
-            if target.to_lowercase().ends_with(".exe") { tracked_child = Some(spawn_windows_exe(&target, runner, use_gm, use_mh, &extra)?); }
+            if target.to_lowercase().ends_with(".exe") { tracked_child = Some(spawn_windows_exe(&target, game_id.as_deref(), runner, use_gm, use_mh, &extra)?); }
             else {
                 let work_dir = Path::new(&target).parent().unwrap_or_else(|| Path::new("/tmp"));
                 let mut cmd = if use_gm && bin_exists("gamemoderun") { let mut c = Command::new("gamemoderun"); c.arg(&target); c } else { Command::new(&target) };
@@ -930,15 +1016,7 @@ fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, p
             "-max-downloads".into(), "8".into(),
             "-dir".into(), install_dir.to_string_lossy().into(),
         ];
-        let folder_name = title.replace([':', '/', '\\'], "");
-        let steamapps_dir = steam_root.parent().unwrap_or_else(|| Path::new("/tmp"));
-        let _ = fs::create_dir_all(steamapps_dir);
-        let acf_path = steamapps_dir.join(format!("appmanifest_{}.acf", target));
-        let acf_body = format!(
-            "\"AppState\"\n{{\n\t\"appid\"\t\t\"{}\"\n\t\"Universe\"\t\t\"1\"\n\t\"name\"\t\t\"{}\"\n\t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"{}\"\n}}\n",
-            target, title.replace('"', ""), folder_name
-        );
-        let _ = fs::write(&acf_path, acf_body);
+
         Command::new("depotdownloader").args(&args).env("PATH", &path_env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("DepotDownloader error: {}", e))?
     } else {
         let base_path = chosen_base

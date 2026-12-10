@@ -67,6 +67,7 @@
   let selectedInstallDir = $state("");
   let useGamemode = $state(false);
   let useMangohud = $state(false);
+  let useSteamRuntime = $state(false);
   let customLaunchArgs = $state("");
   let playtimes: Record<string, number> = $state({});
   let recentIds: string[] = $state([]);
@@ -325,6 +326,7 @@
     selectedRunner = localStorage.getItem(`runner_${game.id}`) || "auto";
     useGamemode = localStorage.getItem(`gm_${game.id}`) === "1";
     useMangohud = localStorage.getItem(`mh_${game.id}`) === "1";
+    useSteamRuntime = localStorage.getItem(`sr_${game.id}`) === "1";
     customLaunchArgs = localStorage.getItem(`args_${game.id}`) || "";
     gameDetails = await invoke("get_game_details", { platform: game.platform, target: game.launch_target, title: game.title });
     if (game.platform === "Steam") gameAchievements = await invoke("get_game_achievements", { gameId: game.id });
@@ -339,7 +341,7 @@
       recentIds = [game.id, ...recentIds.filter((x) => x !== game.id)].slice(0, 6);
       localStorage.setItem("wrath_recent", JSON.stringify(recentIds));
       try {
-        await invoke("launch_game", { gameId: game.id, platform: game.platform, target: game.launch_target, runnerOverride: selectedRunner, gamemode: useGamemode, mangohud: useMangohud, launchArgs: customLaunchArgs });
+        await invoke("launch_game", { gameId: game.id, platform: game.platform, target: game.launch_target, runnerOverride: selectedRunner, gamemode: useGamemode, mangohud: useMangohud, launchArgs: customLaunchArgs, useSteamRuntime });
         setTimeout(() => (status = ""), 3000);
       } catch (e) { status = `Error: ${e}`; }
     } else {
@@ -575,6 +577,9 @@
           <div class="perf-row">
             <label class="toggle-chip" class:on={useGamemode}><input type="checkbox" checked={useGamemode} onchange={(e) => { useGamemode = e.currentTarget.checked; if (selectedGame) localStorage.setItem(`gm_${selectedGame.id}`, useGamemode ? "1" : "0"); }} /><span>⚡ GameMode</span></label>
             <label class="toggle-chip" class:on={useMangohud}><input type="checkbox" checked={useMangohud} onchange={(e) => { useMangohud = e.currentTarget.checked; if (selectedGame) localStorage.setItem(`mh_${selectedGame.id}`, useMangohud ? "1" : "0"); }} /><span>📊 MangoHud</span></label>
+            {#if selectedGame.platform === "Steam"}
+              <label class="toggle-chip" class:on={useSteamRuntime} title="Enable only for Rockstar / EA / Ubisoft 3rd-party DRM games"><input type="checkbox" checked={useSteamRuntime} onchange={(e) => { useSteamRuntime = e.currentTarget.checked; if (selectedGame) localStorage.setItem(`sr_${selectedGame.id}`, useSteamRuntime ? "1" : "0"); }} /><span>🧩 3rd-Party DRM</span></label>
+            {/if}
           </div>
 
           {#if selectedGame.platform !== "Steam" || selectedGame.launch_target.startsWith("DIRECT::")}
