@@ -63,6 +63,8 @@
 
   let selectedGame: Game | null = $state(null);
   let selectedRunner = $state("auto");
+  let installDrives: { label: string; path: string; free_gb: string }[] = $state([]);
+  let selectedInstallDir = $state("");
   let useGamemode = $state(false);
   let useMangohud = $state(false);
   let customLaunchArgs = $state("");
@@ -301,7 +303,23 @@
     return { x: col * 230 + ((h >>> 0) % 120) - 60 + 120, y: row * 180 + (((h >>> 8) & 0xffff) % 100) - 50 + 130 };
   }
 
+  async function pickCustomInstallDrive() {
+    const folder: string | null = await invoke("pick_folder");
+    if (folder) {
+      extraPaths = await invoke("add_library_path", { path: folder });
+      installDrives = await invoke("get_install_drives");
+      selectedInstallDir = folder;
+      localStorage.setItem("wrath_install_dir", folder);
+    }
+  }
+
   async function openGameDetail(game: Game) {
+    if (!game.installed) {
+      installDrives = await invoke("get_install_drives");
+      const saved = localStorage.getItem("wrath_install_dir") || "";
+      if (saved && installDrives.some((d) => d.path === saved)) selectedInstallDir = saved;
+      else if (installDrives.length > 0) selectedInstallDir = installDrives[0].path;
+    }
     if (dragMoved) return;
     selectedGame = game; gameDetails = null; gameAchievements = null; focusedAchIdx = 0;
     selectedRunner = localStorage.getItem(`runner_${game.id}`) || "auto";
@@ -326,7 +344,7 @@
       } catch (e) { status = `Error: ${e}`; }
     } else {
       try {
-        await invoke("install_game", { platform: game.platform, target: game.launch_target, title: game.title });
+        await invoke("install_game", { platform: game.platform, target: game.launch_target, title: game.title, installDir: selectedInstallDir || null });
         downloadingGame = game.title; downloadingObj = game; dlPercent = 0; dlStartTime = Date.now(); dlSpeed = "Starting..."; dlPaused = false; peakSpeed = 0; speedHistory = Array(42).fill(0); status = ""; selectedGame = null;
       } catch (e) { status = `${e}`; setTimeout(() => (status = ""), 4000); }
     }
@@ -606,6 +624,20 @@
                 </div>
               {/if}
               <button type="button" class="ach-view-all" onclick={() => (showAllAch = true)}>View All Achievements</button>
+            </div>
+          {/if}
+
+          {#if !selectedGame.installed}
+            <div class="runner-box">
+              <div class="label-row">
+                <span>Install Drive / Location</span>
+                <button type="button" class="link-btn" onclick={pickCustomInstallDrive}>📁 Custom Folder</button>
+              </div>
+              <select value={selectedInstallDir} onchange={(e) => { selectedInstallDir = e.currentTarget.value; localStorage.setItem("wrath_install_dir", selectedInstallDir); }}>
+                {#each installDrives as drv}
+                  <option value={drv.path}>{drv.label}</option>
+                {/each}
+              </select>
             </div>
           {/if}
 

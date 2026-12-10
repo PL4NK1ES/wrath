@@ -290,6 +290,14 @@ async fn steam_qr_login(app: tauri::AppHandle) -> Result<String, String> {
                     qr_lines.clear();
                     capturing = false;
                 }
+                if let Some(rest) = line.strip_prefix("Logging '") {
+                    if let Some(uname) = rest.split('\'').next() {
+                        if !uname.is_empty() && uname != "anonymous" {
+                            let cfg = get_config();
+                            let _ = save_config(cfg.steam_id, cfg.steam_api_key, uname.to_string(), String::new());
+                        }
+                    }
+                }
                 if line.contains("Got session token") || line.contains("Using cached") || line.contains("Downloading depot") {
                     let _ = child.kill();
                     let _ = fs::remove_dir_all("/tmp/dd_auth_check");
@@ -378,6 +386,7 @@ fn discover_game_dirs() -> Vec<(String, PathBuf)> {
                 roots.extend([
                     p.clone(),
                     p.join("Games"),
+                    p.join("WrathGames/Epic"),
                     p.join("Epic Games"),
                     p.join("Program Files/Epic Games"),
                     p.join("SteamLibrary/steamapps/common"),
@@ -474,7 +483,14 @@ fn scan_steam() -> Vec<Game> {
     }
     let cfg = get_config();
     let mut common_dirs: Vec<PathBuf> = all_steam_libraries(&steam_base).into_iter().map(|l| l.join("steamapps/common")).collect();
-    for ep in &cfg.extra_paths { common_dirs.push(PathBuf::from(ep)); }
+    common_dirs.push(home.join("Games/WrathGames/Steam"));
+    for ep in &cfg.extra_paths {
+        common_dirs.push(PathBuf::from(ep));
+        common_dirs.push(PathBuf::from(ep).join("WrathGames/Steam"));
+    }
+    for d in get_install_drives() {
+        common_dirs.push(PathBuf::from(&d.path).join("WrathGames/Steam"));
+    }
     for (appid, title) in fetch_owned_steam_api(&cfg) {
         if installed_ids.contains(&appid) || title.contains("Proton") || title.contains("Steam Linux Runtime") { continue; }
         let clean_name = title.replace([':', '/', '\\'], "");
@@ -743,20 +759,146 @@ fn read_net_rx_bytes() -> u64 {
     total
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct DriveInfo {
+    pub label: String,
+    pub path: String,
+    pub free_gb: String,
+}
+
+fn free_space_gb(path: &Path) -> String {
+    if let Ok(out) = Command::new("df").args(["-BG", "--output=avail", &path.to_string_lossy()]).output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            if let Some(val) = s.lines().nth(1) {
+                return format!("{} free", val.trim());
+            }
+        }
+    }
+    String::new()
+}
+
 #[tauri::command]
-fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, platform: String, target: String, title: String) -> Result<String, String> {
+fn get_install_drives() -> Vec<DriveInfo> {
+    let mut drives = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(home) = dirs::home_dir() {
+        let def_dir = home.join("Games");
+        let _ = fs::create_dir_all(&def_dir);
+        let free = free_space_gb(&def_dir);
+        seen.insert(def_dir.to_string_lossy().to_string());
+        drives.push(DriveInfo {
+            label: format!("Internal Drive (~/Games){}", if free.is_empty() { "".into() } else { format!(" — {}", free) }),
+            path: def_dir.to_string_lossy().to_string(),
+            free_gb: free,
+        });
+    }
+
+    let cfg = get_config();
+    for ep in &cfg.extra_paths {
+        let pb = PathBuf::from(ep);
+        if pb.is_dir() && seen.insert(ep.clone()) {
+            let free = free_space_gb(&pb);
+            drives.push(DriveInfo {
+                label: format!("{}{}", ep, if free.is_empty() { "".into() } else { format!(" — {}", free) }),
+                path: ep.clone(),
+                free_gb: free,
+            });
+        }
+    }
+
+    if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+        for line in mounts.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 3 { continue; }
+            let mnt = parts[1].replace("\040", " ");
+            let fstype = parts[2];
+            if ["proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "overlay", "squashfs", "debugfs", "tracefs", "securityfs", "pstore", "efivarfs", "bpf", "autofs", "mqueue", "hugetlbfs", "fusectl", "configfs", "ramfs"].contains(&fstype) {
+                continue;
+            }
+            if mnt == "/" || mnt.starts_with("/boot") || mnt.starts_with("/sys") || mnt.starts_with("/proc") || mnt.starts_with("/dev") || mnt.starts_with("/var") || mnt.starts_with("/etc") || mnt.starts_with("/usr") || mnt.starts_with("/home") {
+                continue;
+            }
+            let p = PathBuf::from(&mnt);
+            if p.is_dir() && seen.insert(mnt.clone()) {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(&mnt);
+                let free = free_space_gb(&p);
+                drives.push(DriveInfo {
+                    label: format!("{} ({}){}", name, mnt, if free.is_empty() { "".into() } else { format!(" — {}", free) }),
+                    path: mnt,
+                    free_gb: free,
+                });
+            }
+        }
+    }
+    drives
+}
+
+fn detect_steam_username() -> String {
+    let cfg = get_config();
+    if !cfg.steam_user.is_empty() { return cfg.steam_user; }
+    let Some(home) = dirs::home_dir() else { return String::new() };
+    // 1. Check DepotDownloader cached config
+    for dd_cfg in [home.join(".config/DepotDownloader/config.vdf"), home.join(".local/share/DepotDownloader/config.vdf")] {
+        if let Ok(raw) = fs::read_to_string(dd_cfg) {
+            for line in raw.lines() {
+                let t = line.trim();
+                if t.starts_with('"') && !t.contains("LoginTokens") && !t.contains('{') && !t.contains('}') {
+                    if let Some(u) = t.split('"').nth(1) {
+                        if !u.is_empty() && u != "anonymous" { return u.to_string(); }
+                    }
+                }
+            }
+        }
+    }
+    // 2. Fallback to Steam's loginusers.vdf ("AccountName")
+    if let Ok(raw) = fs::read_to_string(home.join(".local/share/Steam/config/loginusers.vdf")) {
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.starts_with(r#""AccountName""#) {
+                if let Some(u) = t.split('"').nth(3) {
+                    if !u.is_empty() { return u.to_string(); }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+#[tauri::command]
+fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, platform: String, target: String, title: String, install_dir: Option<String>) -> Result<String, String> {
     if state.child.lock().unwrap().is_some() { return Err("A download is already active".into()); }
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
     let path_env = format!("{}/.local/bin:{}", home.display(), std::env::var("PATH").unwrap_or_default());
+    let chosen_base = install_dir
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     let mut child = if platform == "Steam" {
-        let install_dir = home.join(".local/share/Steam/steamapps/common").join(title.replace([':', '/', '\\'], ""));
-        let _ = fs::create_dir_all(&install_dir);
-        let cfg = get_config();
-        let mut args = vec!["-app".into(), target.clone(), "-os".into(), "windows".into(), "-max-downloads".into(), "8".into(), "-dir".into(), install_dir.to_string_lossy().into()];
-        if !cfg.steam_user.is_empty() { args.extend(["-username".into(), cfg.steam_user, "-remember-password".into()]); }
+        let steam_root = chosen_base
+            .as_ref()
+            .map(|b| b.join("WrathGames/Steam"))
+            .unwrap_or_else(|| home.join(".local/share/Steam/steamapps/common"));
+        let install_dir = steam_root.join(title.replace([':', '/', '\\'], ""));
+        fs::create_dir_all(&install_dir).map_err(|e| format!("Cannot write to drive ({}): {}", install_dir.display(), e))?;
+        let steam_user = detect_steam_username();
+        if steam_user.is_empty() {
+            return Err("Steam downloader not signed in — click SETTINGS -> Accounts -> Scan QR Code first!".into());
+        }
+        let args = vec![
+            "-app".into(), target.clone(),
+            "-username".into(), steam_user,
+            "-remember-password".into(),
+            "-os".into(), "windows".into(),
+            "-max-downloads".into(), "8".into(),
+            "-dir".into(), install_dir.to_string_lossy().into(),
+        ];
         Command::new("depotdownloader").args(&args).env("PATH", &path_env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("DepotDownloader error: {}", e))?
     } else {
-        let base_path = home.join("Games");
+        let base_path = chosen_base
+            .map(|b| b.join("WrathGames/Epic"))
+            .unwrap_or_else(|| home.join("Games"));
         let _ = fs::create_dir_all(&base_path);
         let (cfg_path, app_name) = target.split_once("::").unwrap_or(("", &target));
         let mut cmd = Command::new("legendary");
@@ -775,7 +917,8 @@ fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, p
         let title_c = title.clone();
         std::thread::spawn(move || {
             for line in pipe.lines().flatten() {
-                if line.contains("ERROR:") || line.contains("Error:") || line.contains("Not logged in") {
+                let low = line.to_lowercase();
+                if low.contains("error") || low.contains("failed") || low.contains("not logged in") || low.contains("password") || low.contains("no username") || low.contains("access denied") || low.contains("no subscription") {
                     let _ = app_c.emit("download-error", line.clone());
                 }
                 if let Some(idx) = line.find('%') {
@@ -1053,7 +1196,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_config, save_config, pick_folder, add_library_path, remove_library_path, set_custom_art, clear_custom_art, check_backends, install_backends, check_epic_auth, epic_login,
-            check_steam_dd_auth, steam_qr_login, get_library, pick_file, add_custom_game, remove_custom_game,
+            check_steam_dd_auth, steam_qr_login, get_library, get_install_drives, pick_file, add_custom_game, remove_custom_game,
             get_playtimes, launch_game, install_game, pause_install, resume_install, cancel_install,
             uninstall_game, get_game_details, get_game_achievements, open_game_folder, toggle_fullscreen
         ])
