@@ -55,3 +55,7 @@ The compiled release binary will be output to `src-tauri/target/release/unified-
 ## License
 
 Released under the [MIT License](LICENSE).
+
+## Known Limitations & Contributions
+
+- **Third-Party Launchers (Rockstar Games Launcher, EA App, Ubisoft Connect):** Titles that enforce secondary online entitlement checks (such as *Grand Theft Auto IV: The Complete Edition*) currently cannot run purely standalone without their third-party launcher or Steam runtime (`🧩 3rd-Party DRM` toggle). **Pull requests and contributions from the community to improve standalone compatibility for Rockstar/third-party DRM titles are greatly appreciated!**
