@@ -319,11 +319,11 @@ fn find_best_exe(dir: &Path, depth: usize) -> Option<PathBuf> {
         let p = entry.path();
         if p.is_dir() {
             let d = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
-            if ["engine", ".egstore", "directx", "redist"].contains(&d.as_str()) { continue; }
+            if ["engine", ".egstore", "directx", "redist", "redistributables", "installers", "_commonredist"].contains(&d.as_str()) { continue; }
             if let Some(sub) = find_best_exe(&p, depth + 1) { return Some(sub); }
         } else if p.is_file() {
             let f = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
-            if f.contains("unins") || f.contains("crash") || f.contains("redist") || f.contains("dxsetup") { continue; }
+            if f.contains("unins") || f.contains("crash") || f.contains("redist") || f.contains("dxsetup") || f.contains("rockstar-games-launcher") || f.contains("vcredist") || f.contains("setup") || f.starts_with("playgta") { continue; }
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
             if ext == "exe" || ext == "sh" || ext == "AppImage" {
                 if f.contains("launcher") || f.contains("shipping") { return Some(p); }
@@ -655,12 +655,47 @@ fn add_playtime_secs(game_id: &str, secs: u64) {
     if let Ok(json) = serde_json::to_string_pretty(&map) { let _ = fs::write(playtime_path(), json); }
 }
 
+fn seed_rockstar_registry(prefix_dir: &Path, _runner: &str, _path_env: &str) {
+    let pfx = prefix_dir.join("pfx");
+    let rgl_exe = pfx.join("drive_c/Program Files/Rockstar Games/Launcher/Launcher.exe");
+    let rgl_x86 = pfx.join("drive_c/Program Files (x86)/Rockstar Games/Launcher/Launcher.exe");
+    let install_folder = if rgl_exe.exists() {
+        r"C:\Program Files\Rockstar Games\Launcher"
+    } else if rgl_x86.exists() {
+        r"C:\Program Files (x86)\Rockstar Games\Launcher"
+    } else {
+        return;
+    };
+    let sys_reg = pfx.join("system.reg");
+    if let Ok(mut reg) = fs::read_to_string(&sys_reg) {
+        if !reg.contains("Rockstar Games Launcher") {
+            let block = [
+                "",
+                r"[Software\WOW6432Node\Rockstar Games\Rockstar Games Launcher]",
+                &format!(r#""InstallFolder"="{}""#, install_folder),
+                r#""Language"="en-US""#,
+                "",
+                r"[Software\Rockstar Games\Rockstar Games Launcher]",
+                &format!(r#""InstallFolder"="{}""#, install_folder),
+                "",
+                r"[Software\WOW6432Node\Rockstar Games\Social Club]",
+                r#""InstallFolder"="C:\Program Files\Rockstar Games\Social Club""#,
+                "",
+            ].join("
+");
+            reg.push_str(&block);
+            let _ = fs::write(&sys_reg, reg);
+        }
+    }
+}
+
 fn spawn_windows_exe(exe_path: &str, runner: &str, use_gm: bool, use_mh: bool, extra: &[String]) -> Result<Child, String> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
     let prefix_dir = home.join(".local/share/wrath-wineprefix");
     let _ = fs::create_dir_all(&prefix_dir);
     let work_dir = Path::new(exe_path).parent().unwrap_or_else(|| Path::new("/tmp"));
     let path_env = format!("{}/.local/bin:{}", home.display(), std::env::var("PATH").unwrap_or_default());
+    seed_rockstar_registry(&prefix_dir, runner, &path_env);
     let mut cmd = if use_gm && bin_exists("gamemoderun") {
         let mut c = Command::new("gamemoderun"); c.arg(runner); c
     } else { Command::new(runner) };
@@ -878,7 +913,8 @@ fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, p
     let mut child = if platform == "Steam" {
         let steam_root = chosen_base
             .as_ref()
-            .map(|b| b.join("WrathGames/Steam"))
+            .filter(|b| !b.starts_with(home.join("Games")))
+            .map(|b| b.join("SteamLibrary/steamapps/common"))
             .unwrap_or_else(|| home.join(".local/share/Steam/steamapps/common"));
         let install_dir = steam_root.join(title.replace([':', '/', '\\'], ""));
         fs::create_dir_all(&install_dir).map_err(|e| format!("Cannot write to drive ({}): {}", install_dir.display(), e))?;
@@ -894,6 +930,15 @@ fn install_game(app: tauri::AppHandle, state: tauri::State<'_, DownloadState>, p
             "-max-downloads".into(), "8".into(),
             "-dir".into(), install_dir.to_string_lossy().into(),
         ];
+        let folder_name = title.replace([':', '/', '\\'], "");
+        let steamapps_dir = steam_root.parent().unwrap_or_else(|| Path::new("/tmp"));
+        let _ = fs::create_dir_all(steamapps_dir);
+        let acf_path = steamapps_dir.join(format!("appmanifest_{}.acf", target));
+        let acf_body = format!(
+            "\"AppState\"\n{{\n\t\"appid\"\t\t\"{}\"\n\t\"Universe\"\t\t\"1\"\n\t\"name\"\t\t\"{}\"\n\t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"{}\"\n}}\n",
+            target, title.replace('"', ""), folder_name
+        );
+        let _ = fs::write(&acf_path, acf_body);
         Command::new("depotdownloader").args(&args).env("PATH", &path_env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("DepotDownloader error: {}", e))?
     } else {
         let base_path = chosen_base
